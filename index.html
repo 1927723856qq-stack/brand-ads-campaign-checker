@@ -3583,27 +3583,19 @@
       const notices = [];
       const consistencyMismatchGroups = new Map();
       const priorityMismatchGroups = new Map();
+      const pairwiseFields = [
+        { label: "净单价", aliases: ["折后单价(￥)", "折后单价", "净单价", "Unit Price after discount (RMB)"], numeric: true },
+        { label: "频次控制", aliases: ["频次控制"] }
+      ];
 
       groups.forEach((group) => {
         if (!group.originalRow) return;
         const originalLabel = normalizeCell(group.originalRow[findOrderNameColumn(group.sourceTable)])
           || group.originalOrderId
           || "未识别原订单项";
-        const mismatchedFields = [];
-        const pairwiseFields = [
-          { label: "净单价", aliases: ["折后单价(￥)", "折后单价", "净单价", "Unit Price after discount (RMB)"], numeric: true },
-          { label: "频次控制", aliases: ["频次控制"] }
-        ];
-
-        pairwiseFields.forEach((field) => {
-          const originalValue = getFieldValue(group.sourceTable, group.originalRow, field.aliases);
-          const mismatch = group.items.some((item) => !fieldValuesEqual(
-            originalValue,
-            getFieldValue(item.sourceTable, item.sourceRow, field.aliases),
-            field.numeric
-          ));
-          if (mismatch) mismatchedFields.push(field.label);
-        });
+        const originalValues = pairwiseFields.map((field) => (
+          getFieldValue(group.sourceTable, group.originalRow, field.aliases)
+        ));
 
         const originalPriority = normalizeCell(getFieldValue(group.sourceTable, group.originalRow, ["优先级"]));
         group.items.forEach((item) => {
@@ -3632,9 +3624,15 @@
           getFieldValue(item.sourceTable, item.sourceRow, ["地域定向", "定向城市", "城市定向"])
         ));
         const cityComparison = compareReplenishmentCityTargeting(originalCityTargeting, replenishmentCityTargeting);
-        if (!cityComparison.isEqualOrPermittedExclusion) mismatchedFields.push("定向城市");
 
-        if (mismatchedFields.length) {
+        group.items.forEach((item) => {
+          const mismatchedFields = pairwiseFields.filter((field, index) => !fieldValuesEqual(
+            originalValues[index],
+            getFieldValue(item.sourceTable, item.sourceRow, field.aliases),
+            field.numeric
+          )).map((field) => field.label);
+          if (!cityComparison.isEqualOrPermittedExclusion) mismatchedFields.push("定向城市");
+          if (!mismatchedFields.length) return;
           const mismatchKey = mismatchedFields.join("｜");
           if (!consistencyMismatchGroups.has(mismatchKey)) {
             consistencyMismatchGroups.set(mismatchKey, {
@@ -3642,15 +3640,13 @@
               items: new Map()
             });
           }
-          group.items.forEach((item) => {
-            const orderId = normalizeCell(item.orderId)
-              || normalizeCell(getExactFieldValue(item.sourceTable, item.sourceRow, GREEN_FIELD_ALIASES.orderItemId));
-            const itemKey = orderId
-              ? `${item.file}｜${item.sheet}｜${orderId}`
-              : adjustmentItemKey(item);
-            consistencyMismatchGroups.get(mismatchKey).items.set(itemKey, item);
-          });
-        }
+          const orderId = normalizeCell(item.orderId)
+            || normalizeCell(getExactFieldValue(item.sourceTable, item.sourceRow, GREEN_FIELD_ALIASES.orderItemId));
+          const itemKey = orderId
+            ? `${item.file}｜${item.sheet}｜${orderId}`
+            : adjustmentItemKey(item);
+          consistencyMismatchGroups.get(mismatchKey).items.set(itemKey, item);
+        });
 
         const preferredClickMismatch = group.items.some((item) => {
           const replenishmentTarget = normalizeForList(getFieldValue(item.sourceTable, item.sourceRow, ["投放目标"]));
