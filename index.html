@@ -2616,12 +2616,14 @@
       );
       if (clientExecutionIdentical) {
         client.quantity = execution.quantity;
-        client.amount = execution.amount;
+        client.amount = client.packageAmount ?? execution.amount;
         client.period = execution.period;
         client.detailPeriod = execution.detailPeriod;
         client.headerPeriod = execution.headerPeriod;
         client.flightingMode = execution.flightingMode;
       }
+      const showIdenticalPair = clientExecutionIdentical
+        && (client.packageAmount == null || amountsSame([client.amount, execution.amount]));
       const schedules = [client, execution, green];
       const infoOk = schedules.every((item) => item.record && item.quantity != null && item.amount != null && item.period)
         && valuesSame(schedules.map((item) => item.quantity))
@@ -2643,7 +2645,7 @@
       if (netPriceLine && infoOk) {
         return {
           status: "bad",
-          message: clientExecutionIdentical
+          message: showIdenticalPair
             ? [netPriceLine, buildIdenticalClientExecutionLines(`${baseLine}，三个排期信息一致`, execution, green)].join("\n")
             : [netPriceLine, `${baseLine}，三个排期信息一致`].filter(Boolean).join("\n"),
           parties
@@ -2655,7 +2657,7 @@
           status: "bad",
           message: [
             netPriceLine,
-            clientExecutionIdentical
+            showIdenticalPair
               ? buildIdenticalClientExecutionLines(
                 [baseLine, quantityMismatchLine].filter(Boolean).join("；"), execution, green
               )
@@ -2668,7 +2670,7 @@
       if (!infoOk) {
         return {
           status: "bad",
-          message: clientExecutionIdentical
+          message: showIdenticalPair
             ? buildIdenticalClientExecutionLines(
               ["实际结算机审不通过。", quantityMismatchLine].filter(Boolean).join(" "), execution, green
             )
@@ -2680,7 +2682,7 @@
       if (!executionConsistency.ok) {
         return {
           status: "warn",
-          message: clientExecutionIdentical
+          message: showIdenticalPair
             ? buildIdenticalClientExecutionLines(baseLine, execution, green, executionConsistency.message)
             : [baseLine, executionConsistency.message].filter(Boolean).join("\n"),
           parties
@@ -2689,7 +2691,7 @@
 
       return {
         status: "ok",
-        message: clientExecutionIdentical
+        message: showIdenticalPair
           ? buildIdenticalClientExecutionLines(`${baseLine}，三个排期信息一致`, execution, green)
           : `${baseLine}，三个排期信息一致`,
         parties
@@ -2765,9 +2767,12 @@
       if (quantityCol >= 0) result.quantity = isClient
         ? readClientTotalOrSum(table, headerRowIndex, quantityCol)
         : readTotalOrSum(table, headerRowIndex, quantityCol, greenAggregateOptions);
-      if (amountCol >= 0) result.amount = isClient
-        ? readClientAmount(table, headerRowIndex, amountCols)
-        : readTotalOrSum(table, headerRowIndex, amountCol, greenAggregateOptions);
+      if (isClient) {
+        result.packageAmount = readClientPackageAmount(table, headerRowIndex);
+        result.amount = result.packageAmount ?? readClientAmount(table, headerRowIndex, amountCols);
+      } else if (amountCol >= 0) {
+        result.amount = readTotalOrSum(table, headerRowIndex, amountCol, greenAggregateOptions);
+      }
       if (isGreen && result.amount == null) {
         const greenFallbackAmountCol = findHeaderColumn(header, ["total price after discount", "折后总价", "折后总价￥", "折后总价元"]);
         if (greenFallbackAmountCol >= 0) {
@@ -2937,6 +2942,55 @@
         .filter((value) => value != null);
       if (!values.length) return null;
       return values.reduce((sum, value) => sum + value, 0);
+    }
+
+    function readClientPackageAmount(table, headerRowIndex) {
+      const rows = table.rows || [];
+      const labelPattern = /^(?:(?:整单|最终)?打包(?:总价|价格|价|金额)|(?:total\s+)?package\s+(?:price|cost)|total\s+package\s+net)(?:\s*[（(]\s*(?:含税|元|人民币|RMB|CNY)\s*[）)])?\s*[:：=]?\s*(.*)$/i;
+      const readAmount = (value) => {
+        const match = normalizeCell(value).match(/^(?:(?:人民币|RMB|CNY)\s*)?[￥¥]?\s*(-?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?)\s*(?:元|人民币|RMB|CNY)?$/i);
+        if (!match) return null;
+        const amount = Number(match[1].replace(/[,，]/g, ""));
+        return Number.isFinite(amount) ? amount : null;
+      };
+      const labeledAmounts = new Set();
+      const packageColumns = new Map();
+      rows.forEach((row, rowIndex) => {
+        (row || []).forEach((cell, colIndex) => {
+          const label = normalizeCell(cell).match(labelPattern);
+          if (!label) return;
+          if (label[1]) {
+            const amount = readAmount(label[1]);
+            if (amount != null) labeledAmounts.add(amount);
+            return;
+          }
+          if (rowIndex >= headerRowIndex - 1 && rowIndex <= headerRowIndex + 2) {
+            packageColumns.set(colIndex, rowIndex);
+          }
+          const merge = (table.merges || []).find((item) => item.s.r === rowIndex && item.s.c === colIndex);
+          const adjacentAmount = readAmount(row[(merge?.e.c ?? colIndex) + 1]);
+          if (adjacentAmount != null) labeledAmounts.add(adjacentAmount);
+        });
+      });
+      if (labeledAmounts.size) return labeledAmounts.size === 1 ? labeledAmounts.values().next().value : null;
+
+      const columnAmounts = new Set();
+      packageColumns.forEach((labelRow, colIndex) => {
+        const amounts = [];
+        const totals = [];
+        for (let rowIndex = Math.max(labelRow, headerRowIndex) + 1; rowIndex < rows.length; rowIndex += 1) {
+          const row = rows[rowIndex] || [];
+          const amount = readAmount(row[colIndex]);
+          if (amount == null) continue;
+          amounts.push(amount);
+          if (row.some((cell) => /^(?:总计|合计|总合计|grand\s+total|total)\s*[:：]?$/i.test(normalizeCell(cell)))) {
+            totals.push(amount);
+          }
+        }
+        const candidates = totals.length ? totals : amounts.length === 1 ? amounts : [];
+        candidates.forEach((amount) => columnAmounts.add(amount));
+      });
+      return columnAmounts.size === 1 ? columnAmounts.values().next().value : null;
     }
 
     function readClientAmount(table, headerRowIndex, colIndexes) {
