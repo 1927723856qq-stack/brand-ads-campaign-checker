@@ -584,6 +584,39 @@
       color: var(--bad);
     }
 
+    .scenario-notice.copyable-scenario {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .scenario-copy-text {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .scenario-copy-button {
+      display: inline-flex;
+      flex: 0 0 90px;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-height: 24px;
+      padding: 0 8px;
+      border: 1px solid #d9b95b;
+      border-radius: 5px;
+      background: #fffdf4;
+      color: #795000;
+      font-size: 12px;
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    .scenario-copy-button:hover { background: #ffedb1; }
+    .scenario-copy-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .scenario-copy-button svg { flex: none; }
+
     .scenario-preview {
       min-height: 92px;
       max-height: 220px;
@@ -591,6 +624,7 @@
 
     .adjustment-summary-grid .scenario-preview {
       max-height: none;
+      white-space: normal;
     }
 
     .scenario-preview .no-change-result {
@@ -1317,6 +1351,7 @@
       resultBody.addEventListener("click", handleResultRowClick);
       abnormalBody.addEventListener("click", handleResultRowClick);
       adjustmentScenarioPreview.addEventListener("click", handleScenarioNoticeActivate);
+      adjustmentScenarioPreview.addEventListener("click", handleScenarioCopy);
       adjustmentScenarioPreview.addEventListener("keydown", handleScenarioNoticeActivate);
       [abnormalFieldFilter, abnormalValueFilter, abnormalMessageFilter].forEach((select) => {
         select.addEventListener("change", handleAbnormalColumnFilter);
@@ -4926,12 +4961,27 @@
         }];
         adjustmentScenarioPreview.innerHTML = notices.map((notice, noticeIndex) => {
           const toneClass = notice.severity === "bad" ? "danger-summary" : notice.severity === "warn" ? "warn-summary" : "";
-          const canJump = notice.severity === "bad" && Array.isArray(notice.previewItems) && notice.previewItems.length;
+          const lines = formatScenarioPreviewLines(notice.message);
+          if (notice.severity !== "bad") {
+            return `
+              <div class="no-change-result scenario-notice copyable-scenario ${toneClass}">
+                <div class="scenario-copy-text">${lines}</div>
+                <button class="scenario-copy-button" type="button" title="复制此条改单场景">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect width="14" height="14" x="8" y="8" rx="2"/>
+                    <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
+                  </svg>
+                  <span aria-live="polite">复制</span>
+                </button>
+              </div>
+            `;
+          }
+          const canJump = Array.isArray(notice.previewItems) && notice.previewItems.length;
           const jumpAttrs = canJump
             ? ` role="button" tabindex="0" class="no-change-result scenario-notice ${toneClass} is-clickable" data-scenario-notice-index="${noticeIndex}" title="点击后在绿排期预览中查看此类报错的订单项和关联订单项"`
             : ` class="no-change-result scenario-notice ${toneClass}"`;
           const jumpHint = canJump ? `<span class="scenario-jump-hint">点击查看此类报错的订单项及关联订单项</span>` : "";
-          return `<div${jumpAttrs}>${formatScenarioPreviewLines(notice.message)}${jumpHint}</div>`;
+          return `<div${jumpAttrs}>${lines}${jumpHint}</div>`;
         }).join("");
       }
 
@@ -5061,6 +5111,42 @@
     function buildPreviewRowAttrs(item) {
       if (!item.previewFile || !item.previewSheet || !Number(item.previewRowNumber)) return "";
       return ` class="clickable-result-row" data-preview-file="${escapeHtml(item.previewFile)}" data-preview-sheet="${escapeHtml(item.previewSheet)}" data-preview-row="${escapeHtml(item.previewRowNumber)}" data-preview-address="${escapeHtml(item.address || "")}" title="点击后在绿排期预览中显示这一行"`;
+    }
+
+    const scenarioCopyFeedback = new WeakMap();
+
+    async function handleScenarioCopy(event) {
+      const button = event.target.closest(".scenario-copy-button");
+      if (!button) return;
+      const lines = button.parentElement.querySelectorAll(".scenario-line");
+      const text = Array.from(lines, (line) => line.textContent).join("\n");
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        // File URLs and restricted clipboard settings may require selection-based copy.
+        const focusedElement = document.activeElement;
+        const field = document.createElement("textarea");
+        field.value = text;
+        field.readOnly = true;
+        field.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
+        document.body.append(field);
+        try {
+          field.select();
+          copied = document.execCommand("copy");
+        } catch {
+          copied = false;
+        } finally {
+          field.remove();
+          focusedElement?.focus({ preventScroll: true });
+        }
+      }
+
+      const label = button.querySelector("span");
+      label.textContent = copied ? "已复制" : "复制失败";
+      clearTimeout(scenarioCopyFeedback.get(button));
+      scenarioCopyFeedback.set(button, setTimeout(() => { label.textContent = "复制"; }, 1600));
     }
 
     function handleScenarioNoticeActivate(event) {
